@@ -178,6 +178,7 @@
     }
 
     .lesson-num {
+      display: inline-block;
       font-size: 0.72rem;
       font-weight: 700;
       color: var(--muted);
@@ -493,6 +494,7 @@
       height: 165px;
       overflow-y: auto;
       white-space: pre-wrap;
+      overflow-wrap: anywhere;
       line-height: 1.4;
     }
 
@@ -1011,10 +1013,48 @@
       return score;
     }
 
-    function minimax(st, depth, alpha, beta, maximizing) {
+    const MATE = 100000;
+
+    // Mattwerte: |score| = MATE - Halbzüge bis zum Matt, aus Sicht von Weiß.
+    function mateIn(score) {
+      const plies = MATE - Math.abs(score);
+      if (plies > 1000) return null;
+      return Math.sign(score) * Math.ceil(plies / 2);
+    }
+
+    // UCI verlangt die Bewertung aus Sicht der Seite am Zug.
+    function uciScore(st, score) {
+      const own = st.turn === "w" ? score : -score;
+      const mate = mateIn(own);
+      return mate === null ? `cp ${Math.round(own)}` : `mate ${mate}`;
+    }
+
+    function moveToUci(m) { return m ? m.from + m.to + (m.promo || "") : "(none)"; }
+
+    function gameResult(st) {
+      if (generateLegalMoves(st).length) return null;
+      return isInCheck(st, st.turn) ? "checkmate" : "stalemate";
+    }
+
+    // Liefert eine Fehlermeldung oder null, wenn die Stellung spielbar ist.
+    function validateFen(fen) {
+      const parts = fen.trim().split(/\s+/);
+      const rows = (parts[0] || "").split("/");
+      const rowOk = row => /^[1-8prnbqkPRNBQK]+$/.test(row) &&
+        [...row].reduce((n, ch) => n + (/[1-8]/.test(ch) ? Number(ch) : 1), 0) === 8;
+      if (rows.length !== 8 || !rows.every(rowOk)) return "Figurenstellung ist fehlerhaft";
+      if (parts[1] !== "w" && parts[1] !== "b") return "Seite am Zug fehlt (w oder b)";
+      if ((parts[0].match(/K/g) || []).length !== 1 || (parts[0].match(/k/g) || []).length !== 1) return "Jede Seite braucht genau einen König";
+      if (/[pP]/.test(rows[0] + rows[7])) return "Bauern dürfen nicht auf der 1. oder 8. Reihe stehen";
+      const st = parseFen(fen);
+      if (isInCheck(st, st.turn === "w" ? "b" : "w")) return "Die Seite, die nicht am Zug ist, steht im Schach";
+      return null;
+    }
+
+    function minimax(st, depth, alpha, beta, maximizing, ply = 1) {
       const legal = generateLegalMoves(st);
       if (legal.length === 0) {
-        if (isInCheck(st, st.turn)) return maximizing ? -99999 - depth * 100 : 99999 + depth * 100;
+        if (isInCheck(st, st.turn)) return maximizing ? -MATE + ply : MATE - ply;
         return 0;
       }
       if (depth === 0) return evaluateBoardCp(st);
@@ -1028,7 +1068,7 @@
       if (maximizing) {
         let maxEval = -Infinity;
         for (const m of legal) {
-          const ev = minimax(applyMove(st, m), depth - 1, alpha, beta, false);
+          const ev = minimax(applyMove(st, m), depth - 1, alpha, beta, false, ply + 1);
           if (ev > maxEval) maxEval = ev;
           if (ev > alpha) alpha = ev;
           if (beta <= alpha) break;
@@ -1037,7 +1077,7 @@
       } else {
         let minEval = Infinity;
         for (const m of legal) {
-          const ev = minimax(applyMove(st, m), depth - 1, alpha, beta, true);
+          const ev = minimax(applyMove(st, m), depth - 1, alpha, beta, true, ply + 1);
           if (ev < minEval) minEval = ev;
           if (ev < beta) beta = ev;
           if (beta <= alpha) break;
@@ -1048,12 +1088,12 @@
 
     function findBestMoveUci(st, depth = 2) {
       const legal = generateLegalMoves(st);
-      if (!legal.length) return { move: null, score: 0 };
       const isMax = st.turn === "w";
+      if (!legal.length) return { move: null, score: isInCheck(st, st.turn) ? (isMax ? -MATE : MATE) : 0 };
       let bestMove = legal[0];
       let bestScore = isMax ? -Infinity : Infinity;
       for (const m of legal) {
-        const score = minimax(applyMove(st, m), Math.max(0, depth - 1), -Infinity, Infinity, !isMax);
+        const score = minimax(applyMove(st, m), Math.max(0, depth - 1), isMax ? bestScore : -Infinity, isMax ? Infinity : bestScore, !isMax);
         if (isMax ? score > bestScore : score < bestScore) {
           bestScore = score;
           bestMove = m;
@@ -1079,9 +1119,9 @@
         plans: ["Zentrum fixieren oder mit c4/f4 erweitern", "Flügelangriff gegen den eingeengten Gegner"],
         mistakes: ["Frühzeitiges Abtauschen des Zentrums ohne Kompensation", "Passives Zurückziehen ohne Gegenspiel"],
         exercises: [
-          { prompt: "Festige das Zentrum mit d4–d5 oder eröffne die Initiative.", fen: "r1bqk2r/pppp1ppp/2n2n2/4p3/3PP3/2N5/PPP2PPP/R1BQKBNR w KQkq - 0 4", solution: ["d4d5"], hint: "Ein Raumgewinn im Zentrum drängt den Springer auf c6 ab." },
-          { prompt: "Nutze deinen Raumvorteil für einen kraftvollen Vorstoß.", fen: "r2qkb1r/ppp2ppp/2n1bn2/3pp3/3PP3/2N2N2/PPP2PPP/R1BQKB1R w KQkq - 0 6", solution: ["d4e5"], hint: "Schlage im Zentrum, um die gegnerische Struktur zu spalten." },
-          { prompt: "Verstärke das Zentrum mit dem Läuferzug.", fen: "rnbqk2r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4", solution: ["c4d5"], hint: "Erzeuge Spannung auf der d-Linie." }
+          { prompt: "Festige das Zentrum mit d4–d5 oder eröffne die Initiative.", fen: "r1bqkb1r/pppp1ppp/2n2n2/4p3/3PP3/2N5/PPP2PPP/R1BQKBNR w KQkq - 0 4", solution: ["d4d5"], hint: "Ein Raumgewinn im Zentrum drängt den Springer auf c6 ab." },
+          { prompt: "Erhöhe den Druck auf das gegnerische Zentrum.", fen: "r2qkb1r/ppp2ppp/2n1bn2/3pp3/3PP3/2N2N2/PPP2PPP/R1BQKB1R w KQkq - 0 6", solution: ["f1b5"], hint: "Fessle den Springer auf c6 – er deckt den Bauern e5." },
+          { prompt: "Verstärke das Zentrum mit dem Läuferzug.", fen: "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4", solution: ["c1g5"], hint: "Fessle den Springer auf f6, der den Punkt d5 deckt." }
         ]
       },
       { id: 2, module: 1, category: "Zentrum & Struktur", title: "2. Isolani-Strategie",
@@ -1090,9 +1130,9 @@
         plans: ["Mit d4–d5 durchbrechen und Königsangriff starten", "Im Endspiel den Bauern blockieren und belagern"],
         mistakes: ["Isolani ungeschützt lassen", "Zu früh in ein Turmendspiel abwickeln"],
         exercises: [
-          { prompt: "Finde den aktiven Durchbruch mit dem Isolani.", fen: "r2q1rk1/pp2bppp/2n1pn2/2pp4/3P4/2N1PN2/PP3PPP/R1BQ1RK1 w - - 0 11", solution: ["d4c5"], hint: "Nutze die Dynamik vor dem Abtausch." },
-          { prompt: "Setze den Blockade-Springer auf das Schlüsselfeld.", fen: "2rq1rk1/pp3ppp/2n1pn2/3p4/3P4/2N1PN2/PPQ2PPP/2R2RK1 b - - 0 14", solution: ["c6b4"], hint: "Greife die Dame an und gewinne Tempo." },
-          { prompt: "Aktiviere den Turm auf der halboffenen Linie.", fen: "r3r1k1/pp3ppp/2n2n2/3p4/3P4/4P3/PP3PPP/2R2RK1 w - - 0 16", solution: ["c1c7"], hint: "Drücke auf die 7. Reihe." }
+          { prompt: "Finde den aktiven Durchbruch mit dem Isolani.", fen: "r2q1rk1/pb2bppp/1pn1pn2/8/3P4/P1NQ1N2/1PB2PPP/R1B1R1K1 w - - 0 13", solution: ["d4d5"], hint: "Der Vorstoß im Zentrum öffnet Linien und Diagonalen für den Königsangriff." },
+          { prompt: "Gewinne mit dem Springer ein Tempo.", fen: "2rq1rk1/pp3ppp/2n1pn2/3p4/3P4/2N1PN2/PPQ2PPP/2R2RK1 b - - 0 14", solution: ["c6b4"], hint: "Greife die Dame auf c2 an." },
+          { prompt: "Aktiviere den Turm auf der offenen c-Linie.", fen: "r3r1k1/pp3ppp/8/3p4/3P4/4P3/PP3PPP/2R2RK1 w - - 0 16", solution: ["c1c7"], hint: "Dringe auf die 7. Reihe ein und greife b7 an." }
         ]
       },
       { id: 3, module: 1, category: "Zentrum & Struktur", title: "3. Hängebauern & Dynamik",
@@ -1101,9 +1141,9 @@
         plans: ["Mit d5 oder c5 ein Bauernpaar abgeben und Initiative behalten", "Hängebauern mit Läufern und Türmen angreifen"],
         mistakes: ["Beide Bauern gleichzeitig vorrücken und Lücken hinterlassen"],
         exercises: [
-          { prompt: "Nutze die Taktik gegen die Hängebauern.", fen: "2r2rk1/1p3ppp/p3p3/3p4/2PP4/1P3N2/P4PPP/2R2RK1 b - - 0 18", solution: ["c8c4"], hint: "Gewinne den c4-Bauern mit Tempo." },
+          { prompt: "Nutze die Schwäche der Hängebauern.", fen: "2r2rk1/1p3ppp/p3pn2/8/2PP4/5N2/P4PPP/3R1RK1 b - - 0 18", solution: ["c8c4"], hint: "Der Bauer auf c4 ist ungedeckt." },
           { prompt: "Schlage zurück und behalte die Spannung.", fen: "3r2k1/1p3ppp/p3p3/3p4/2rP4/1P3N2/P4PPP/3R2K1 w - - 0 20", solution: ["b3c4"], hint: "Schlage den Turm auf c4." },
-          { prompt: "Zentralisiere den Turm auf die offene Linie.", fen: "6k1/1p3ppp/p3p3/3p4/2PP4/5N2/P4PPP/3R2K1 w - - 0 22", solution: ["d1d5"], hint: "Greife den Zentralbauern an." }
+          { prompt: "Stelle den Turm gegen die Hängebauern auf.", fen: "3r2k1/5ppp/5n2/2pp4/8/4PN2/P4PPP/5RK1 w - - 0 22", solution: ["f1d1"], hint: "Greife den Zentralbauern d5 auf der d-Linie an." }
         ]
       },
       { id: 4, module: 1, category: "Zentrum & Struktur", title: "4. Bauernketten & Hebel",
@@ -1113,8 +1153,8 @@
         mistakes: ["Gegenangriff am falschen Flügel starten"],
         exercises: [
           { prompt: "Setze den richtigen Bauernhebel am Flügel.", fen: "r2q1rk1/1p2bppp/p2ppn2/8/3PP3/2N1BP2/PPP3PP/R2Q1RK1 w - - 0 12", solution: ["g2g4"], hint: "Leite den Sturm am Königsflügel ein." },
-          { prompt: "Öffne das Zentrum mit einem Gegenschlag.", fen: "r1b2rk1/pp2pppp/2n5/2ppP3/3P4/2N5/PPP2PPP/R1BQ1RK1 b - - 0 8", solution: ["c5d4"], hint: "Schlage im Zentrum, um Gegenspiel zu erhalten." },
-          { prompt: "Nutze den Durchbruch auf der c-Linie.", fen: "2r2rk1/1p3ppp/p2pp3/8/1PP5/P4N2/5PPP/2R2RK1 b - - 0 19", solution: ["b7b5"], hint: "Greife die Basis der Bauernkette an." }
+          { prompt: "Setze den Hebel gegen die weiße Bauernkette an.", fen: "r1bqkb1r/pp1n1ppp/2n1p3/3pP3/3P4/3B4/PP1NNPPP/R1BQK2R b KQkq - 0 8", solution: ["f7f6"], hint: "Greife den vorgeschobenen Bauern e5 an." },
+          { prompt: "Setze den Bauernhebel am Damenflügel.", fen: "rnbqkb1r/pp1ppppp/5n2/2pP4/2P5/8/PP2PPPP/RNBQKBNR b KQkq - 0 3", solution: ["b7b5"], hint: "Greife die Basis der weißen Bauernkette auf c4 an." }
         ]
       },
       { id: 5, module: 1, category: "Zentrum & Struktur", title: "5. Schwache Felder & Löcher",
@@ -1123,20 +1163,20 @@
         plans: ["Springer auf dem Außenposten verankern", "Angriff von dort auf König oder Schwächen lenken"],
         mistakes: ["Außenposten durch unnötige Abtausche räumen"],
         exercises: [
-          { prompt: "Besetze das Loch im gegnerischen Lager.", fen: "r2q1rk1/ppp2ppp/2n1bn2/3p4/8/2N1PN2/PPP2PPP/R2QKB1R w KQ - 0 8", solution: ["f3g5"], hint: "Greife den Läufer auf e6 an." },
-          { prompt: "Verankere den Springer im Zentrum.", fen: "2r2rk1/1p2bppp/p3p3/3N4/8/1P6/P4PPP/2R2RK1 w - - 0 18", solution: ["d5e7"], hint: "Gabel den König und den Läufer." },
-          { prompt: "Nutze die Diagonale nach dem Bauernloch.", fen: "r3r1k1/1pp2ppp/p7/4p3/4P3/2N5/PPP2PPP/R2Q1RK1 w - - 0 14", solution: ["d1d7"], hint: "Dringe auf die 7. Reihe ein." }
+          { prompt: "Besetze das Loch im gegnerischen Lager.", fen: "r1bq1rk1/pp2bppp/2np4/4p3/4P3/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 10", solution: ["c3d5"], hint: "Das Feld d5 kann kein schwarzer Bauer mehr angreifen." },
+          { prompt: "Nutze den Zentralspringer für eine Gabel.", fen: "2r2rk1/1p2bppp/p3p3/3N4/8/1P6/P4PPP/2R2RK1 w - - 0 18", solution: ["d5e7"], hint: "Schlage auf e7 mit Schach – danach hängt auch der Turm auf c8." },
+          { prompt: "Dringe über die offene d-Linie ein.", fen: "r3r1k1/1pp2ppp/p7/4p3/4P3/2N5/PPP2PPP/R2Q1RK1 w - - 0 14", solution: ["d1d7"], hint: "Die Dame greift von der 7. Reihe aus c7 und b7 an." }
         ]
       },
       { id: 6, module: 1, category: "Zentrum & Struktur", title: "6. Struktur-Reparatur",
-        concept: "Doppel- oder Rückständige Bauern lassen sich oft durch aktives Gegenspiel oder Opfer kompensieren.",
+        concept: "Doppelte oder rückständige Bauern lassen sich oft durch aktives Gegenspiel oder Opfer kompensieren.",
         signs: ["Eigene Doppelbauern auf einer Linie", "Geöffnete Nachbarlinie für Türme"],
         plans: ["Mit Türmen die offene Linie besetzen", "Gegnerische Bauernstruktur ebenfalls schwächen"],
         mistakes: ["Rein reaktives Verteidigen ohne Gegendruck"],
         exercises: [
-          { prompt: "Nutze die offene Linie trotz Doppelbauern.", fen: "2r2rk1/1p3ppp/p3p3/8/3P4/P1P5/5PPP/2R2RK1 w - - 0 20", solution: ["c1c8"], hint: "Tausche die Türme auf der c-Linie ab." },
+          { prompt: "Nutze die offene Linie trotz Doppelbauern.", fen: "2r2rk1/1p3ppp/p7/8/1P6/P4P2/5P1P/2R2RK1 w - - 0 20", solution: ["c1c8"], hint: "Tausche die Türme auf der c-Linie ab." },
           { prompt: "Schaffe Gegenspiel am Damenflügel.", fen: "3r2k1/1p3ppp/p3p3/8/3P4/P1P5/5PPP/3R2K1 b - - 0 21", solution: ["d8c8"], hint: "Bringe den Turm auf die offene Linie." },
-          { prompt: "Greife den letzten gegnerischen Anker an.", fen: "6k1/1p3ppp/p3p3/8/3P4/P1P5/5PPP/5RK1 w - - 0 23", solution: ["f1f7"], hint: "Greife den f7-Bauern an." }
+          { prompt: "Greife die Schwäche am Damenflügel an.", fen: "6k1/1p3ppp/p3p3/8/3P4/P1P5/5PPP/5RK1 w - - 0 23", solution: ["f1b1"], hint: "Die b-Linie ist halboffen – der Bauer b7 ist ungedeckt." }
         ]
       },
       { id: 7, module: 2, category: "Figuren & Linien", title: "7. Offene Linien & Verdopplung",
@@ -1145,9 +1185,9 @@
         plans: ["Linie mit Türmen verdoppeln", "Eindringen auf die Grundreihe"],
         mistakes: ["Linie zu früh verlassen"],
         exercises: [
-          { prompt: "Verdopple die Türme auf der offenen Linie.", fen: "2r2rk1/1p3ppp/p3p3/8/8/1P6/P4PPP/2R2RK1 w - - 0 19", solution: ["f1c1"], hint: "Stelle beide Türme auf die c-Linie." },
+          { prompt: "Verdopple die Türme auf der offenen Linie.", fen: "2r2rk1/1p3ppp/p3p3/8/8/1P6/P1R2PPP/5RK1 w - - 0 19", solution: ["f1c1"], hint: "Stelle beide Türme auf die c-Linie." },
           { prompt: "Erobere die Grundreihe mit dem Turm.", fen: "2r3k1/1p3ppp/p3p3/8/8/1P6/P4PPP/2RR2K1 w - - 0 20", solution: ["c1c8"], hint: "Schlage den gegnerischen Turm." },
-          { prompt: "Verstärke den Druck auf die 7. Reihe.", fen: "6k1/1p3ppp/p3p3/8/8/1P6/P4PPP/3R2K1 w - - 0 22", solution: ["d1d7"], hint: "Greife f7 an." }
+          { prompt: "Dringe mit dem Turm auf die 7. Reihe ein.", fen: "6k1/1p3pp1/p3p2p/8/8/1P6/P4PPP/3R2K1 w - - 0 22", solution: ["d1d7"], hint: "Greife b7 und f7 gleichzeitig an." }
         ]
       },
       { id: 8, module: 2, category: "Figuren & Linien", title: "8. Läuferpaar-Vorteil",
@@ -1157,8 +1197,8 @@
         mistakes: ["Einen Läufer unnötig gegen einen Springer abtauschen"],
         exercises: [
           { prompt: "Finde den starken Läuferzug.", fen: "r2qk2r/ppp2ppp/2n5/8/2BB4/8/PPP2PPP/R2QK2R w KQkq - 0 10", solution: ["d4g7"], hint: "Greife den Turm auf h8 an." },
-          { prompt: "Nutze die Diagonale zum Gewinn.", fen: "r2q1rk1/ppp2ppp/6b1/8/2B5/8/PPP2PPP/R2Q1RK1 w - - 0 12", solution: ["c4f7"], hint: "Opfere oder greife f7 mit Schach an." },
-          { prompt: "Koordiniere den zweiten Läufer.", fen: "r2q1rk1/ppp2ppp/8/8/2B5/5B2/PPP2PPP/R2Q1RK1 w - - 0 13", solution: ["f3d5"], hint: "Zentralisiere den Läufer." }
+          { prompt: "Nutze die lange Diagonale zum Materialgewinn.", fen: "r4rk1/pp3ppp/4bn2/8/8/5BB1/PPP2PPP/R4RK1 w - - 0 12", solution: ["f3b7"], hint: "Der Bauer b7 ist ungedeckt, dahinter steht der Turm auf a8." },
+          { prompt: "Koordiniere den zweiten Läufer.", fen: "1r3rk1/pppn1ppp/3b4/8/2B5/5B2/PPP2PPP/R4RK1 w - - 0 13", solution: ["f3d5"], hint: "Zentralisiere den Läufer auf d5 – beide Läufer zielen auf f7." }
         ]
       },
       { id: 9, module: 2, category: "Figuren & Linien", title: "9. Guter vs. schlechter Läufer",
@@ -1167,9 +1207,9 @@
         plans: ["Bauern auf die Gegenfarbe ziehen", "Guten Läufer abtauschen oder dominieren"],
         mistakes: ["Blockadebauern nicht auflösen"],
         exercises: [
-          { prompt: "Befreie die Diagonale für den Läufer.", fen: "4k3/1p3ppp/p3p3/3pP3/3P4/4B3/P4PPP/4K3 w - - 0 24", solution: ["e3g5"], hint: "Bringe den Läufer auf ein aktives Feld." },
-          { prompt: "Greife die Basis der gegnerischen Kette an.", fen: "4k3/1p3ppp/p3p3/3pP3/3P4/6B1/P4PPP/4K3 w - - 0 25", solution: ["f2f4"], hint: "Bereite den Flügelvorstoß vor." },
-          { prompt: "Schlage den zentralen Bauern mit Tempo.", fen: "4k3/5ppp/p3p3/1p1pP3/3P4/6B1/P4PPP/4K3 w - - 0 26", solution: ["g3h4"], hint: "Behalte die Kontrolle über die Diagonale." }
+          { prompt: "Bringe den Läufer vor die eigene Bauernkette.", fen: "4k3/1p3ppp/p3p3/3pP3/3P4/4B3/P4PPP/4K3 w - - 0 24", solution: ["e3g5"], hint: "Auf g5 ist er nicht mehr durch die Bauern d4 und e5 eingesperrt." },
+          { prompt: "Unterstütze deinen Läufer mit dem König.", fen: "4k3/1p3ppp/p3p3/3pP3/3P4/6B1/P4PPP/4K3 w - - 0 25", solution: ["e1d2"], hint: "Im Endspiel gehört der König ins Zentrum – ziehe ihn nach d2." },
+          { prompt: "Führe den Läufer auf eine freie Diagonale.", fen: "4k3/5ppp/p3p3/1p1pP3/3P4/6B1/P4PPP/4K3 w - - 0 26", solution: ["g3h4"], hint: "Von h4 aus kontrolliert er e7 und d8." }
         ]
       },
       { id: 10, module: 2, category: "Figuren & Linien", title: "10. Springer-Endspiel & Manöver",
@@ -1178,9 +1218,9 @@
         plans: ["Springer über Umwege auf das Zielfeld führen", "Gabeln auf König und Dame/Turm suchen"],
         mistakes: ["Springer am Rand stehen lassen"],
         exercises: [
-          { prompt: "Finde die Springergabel.", fen: "4k3/8/8/3N4/8/8/4q3/4K3 w - - 0 1", solution: ["d5c7"], hint: "Greife König und Dame gleichzeitig an." },
-          { prompt: "Bringe den Springer in die Verteidigung/Angriff.", fen: "6k1/5ppp/8/8/4N3/8/5PPP/6K1 w - - 0 1", solution: ["e4f6"], hint: "Gebe Schach auf f6." },
-          { prompt: "Nutze das Außenposten-Manöver.", fen: "r1bqk2r/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4", solution: ["f3g5"], hint: "Greife f7 an." }
+          { prompt: "Finde die Springergabel.", fen: "4k3/5ppp/8/1q1N4/8/8/5PPP/6K1 w - - 0 1", solution: ["d5c7"], hint: "Greife König und Dame gleichzeitig an." },
+          { prompt: "Rette den angegriffenen Springer mit Tempo.", fen: "4r1k1/5p1p/6p1/8/4N3/8/5PPP/6K1 w - - 0 1", solution: ["e4f6"], hint: "Ein Schach auf f6 greift zugleich den Turm auf e8 an." },
+          { prompt: "Führe den Springer zum Angriff auf den schwächsten Punkt.", fen: "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4", solution: ["f3g5"], hint: "Springer und Läufer zielen gemeinsam auf f7." }
         ]
       },
       { id: 11, module: 2, category: "Figuren & Linien", title: "11. Fesselungen & Röntgen",
@@ -1190,8 +1230,8 @@
         mistakes: ["Fesselung ignorieren und passiv rochieren"],
         exercises: [
           { prompt: "Verstärke den Druck auf die gefesselte Figur.", fen: "r2qk2r/ppp2ppp/2n5/1Bb5/4P3/5N2/PPPP1PPP/R1BQK2R w KQkq - 0 6", solution: ["b5c6"], hint: "Schlage den Springer auf c6." },
-          { prompt: "Fessle den Springer vor dem König.", fen: "r1bqk2r/pppp1ppp/2n5/4p3/1b2P3/2N2N2/PPPP1PPP/R1BQKB1R w KQkq - 0 5", solution: ["c1g5"], hint: "Fessle den Springer auf f6." },
-          { prompt: "Gewinne Material durch Röntgendruck.", fen: "3r2k1/5ppp/8/8/3R4/8/5PPP/3R2K1 w - - 0 1", solution: ["d4d8"], hint: "Schlage den Turm auf d8." }
+          { prompt: "Fessle den Springer vor der Dame.", fen: "r1bqk2r/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQK2R w KQkq - 0 6", solution: ["c1g5"], hint: "Fessle den Springer auf f6." },
+          { prompt: "Nutze die verdoppelten Türme auf der d-Linie.", fen: "3r2k1/5ppp/8/8/3R4/8/5PPP/3R2K1 w - - 0 1", solution: ["d4d8"], hint: "Schlage den Turm auf d8 – das ist zugleich Matt." }
         ]
       },
       { id: 12, module: 2, category: "Figuren & Linien", title: "12. Koordination & Harmonie",
@@ -1200,9 +1240,9 @@
         plans: ["Leichtfiguren und Schwerfiguren synchronisieren", "Durchbruch im Zielsektor"],
         mistakes: ["Einzelgänger-Angriffe ohne Rückhalt"],
         exercises: [
-          { prompt: "Leite den Mattangriff mit harmonischer Koordination ein.", fen: "r1bq1rk1/pppp1ppp/2n2n2/2b1p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQ - 0 4", solution: ["h5f7"], hint: "Greife f7 mit Damenhilfe an." },
-          { prompt: "Bringe den letzten Turm ins Spiel.", fen: "r4rk1/ppp2ppp/8/8/8/8/PPP2PPP/R3R1K1 w - - 0 1", solution: ["e1e8"], hint: "Nutze die offene e-Linie." },
-          { prompt: "Verstärke den Angriff auf h7.", fen: "r2q1rk1/ppp2ppp/8/6B1/8/5Q2/PPP2PPP/4R1K1 w - - 0 1", solution: ["f3f7"], hint: "Greife den König auf f7 an." }
+          { prompt: "Setze matt durch das Zusammenspiel von Dame und Läufer.", fen: "r1bqk1nr/pppp1ppp/2n5/2b1p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4", solution: ["h5f7"], hint: "Der Läufer auf c4 deckt die Dame auf f7." },
+          { prompt: "Bringe den letzten Turm ins Spiel.", fen: "r4rk1/ppp2ppp/8/8/8/8/PPP2PPP/R3R1K1 w - - 0 1", solution: ["a1d1"], hint: "Besetze die offene d-Linie." },
+          { prompt: "Verstärke den Angriff auf h7.", fen: "r2q1rk1/ppp2ppp/2n5/8/8/3B1Q2/PPP2PPP/R3R1K1 w - - 0 1", solution: ["f3e4"], hint: "Bilde mit Dame und Läufer eine Batterie auf der Diagonale b1–h7." }
         ]
       },
       { id: 13, module: 3, category: "Angriff & Initiative", title: "13. Königsangriff nach Rochade",
@@ -1211,9 +1251,9 @@
         plans: ["h- und g-Bauer vorrücken", "Verteidiger ablenken oder abtauschen"],
         mistakes: ["Angriff ohne Figurenunterstützung starten"],
         exercises: [
-          { prompt: "Eröffne den Sturm am Königsflügel.", fen: "r2q1rk1/ppp2ppp/2n5/8/6Q1/8/PPP2PPP/4R1K1 w - - 0 1", solution: ["g4g5"], hint: "Treibe die Verteidigung auseinander." },
-          { prompt: "Greife den geschwächten Punkt f7 an.", fen: "r1bq1rk1/pppp1ppp/5n2/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K2R w KQ - 0 6", solution: ["f3f7"], hint: "Gabel/Angriff auf f7." },
-          { prompt: "Setze den entscheidenden Schachzug.", fen: "6k1/5ppp/8/6Q1/8/8/5PPP/6K1 w - - 0 1", solution: ["g5d8"], hint: "Schlage den Turm mit Schach." }
+          { prompt: "Eröffne den Sturm am Königsflügel.", fen: "r2q1rk1/pp1bppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/2KR1B1R w - - 0 10", solution: ["h2h4"], hint: "Der h-Bauer soll die Linie vor dem schwarzen König öffnen." },
+          { prompt: "Zerstöre die Königsstellung mit dem klassischen Läuferopfer.", fen: "rnbq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R1BQK2R w KQ - 0 7", solution: ["d3h7"], hint: "Opfere auf h7 – Springer und Dame folgen über g5 und h5." },
+          { prompt: "Setze den entscheidenden Schachzug.", fen: "6k1/5ppp/8/6Q1/8/8/5PPP/6K1 w - - 0 1", solution: ["g5d8"], hint: "Die schwarze Grundreihe ist ungeschützt und der König hat kein Luftloch." }
         ]
       },
       { id: 14, module: 3, category: "Angriff & Initiative", title: "14. Gegensätzliche Rochaden",
@@ -1222,9 +1262,9 @@
         plans: ["Eigene Bauern vor dem gegnerischen König opfern", "Tempo vor Material"],
         mistakes: ["Auf Abtausch hoffen statt Tempo zu machen"],
         exercises: [
-          { prompt: "Öffne die h-Linie vor dem schwarzen König.", fen: "r2q1rk1/ppp2ppp/2n5/8/8/5N2/PPP2PPP/2KR1B1R w - - 0 1", solution: ["h1h7"], hint: "Greife den h7-Bauern an." },
+          { prompt: "Öffne die h-Linie vor dem schwarzen König.", fen: "r2q1rk1/pp1bppbp/2np1np1/7P/3NP3/2N1BP2/PPPQ2P1/2KR1B1R w - - 0 12", solution: ["h5g6"], hint: "Schlage auf g6, damit der Turm auf h1 freie Bahn hat." },
           { prompt: "Führe den Angriff mit der Dame fort.", fen: "6k1/5p1p/6p1/8/8/6Q1/5PPP/6K1 w - - 0 1", solution: ["g3b8"], hint: "Greife die Grundreihe an." },
-          { prompt: "Verstärke den Druck auf die Diagonale.", fen: "r4rk1/1pp2ppp/8/8/8/2B5/PPP2PPP/2KR3R w - - 0 1", solution: ["h1h7"], hint: "Schlage auf h7." }
+          { prompt: "Verstärke den Druck auf die Diagonale.", fen: "r1b2rk1/1pp3pp/p3q3/5p2/8/2B5/PPPQ1PPP/2KR3R w - - 0 1", solution: ["d2g5"], hint: "Dame und Läufer zielen gemeinsam auf g7." }
         ]
       },
       { id: 15, module: 3, category: "Angriff & Initiative", title: "15. Ablenkung & Überlastung",
@@ -1233,9 +1273,9 @@
         plans: ["Verteidiger weglocken oder abtauschen", "Ungedecktes Ziel einsammeln"],
         mistakes: ["Überlastung übersehen"],
         exercises: [
-          { prompt: "Lenke den Verteidiger von der Grundreihe ab.", fen: "3r2k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", solution: ["d1d8"], hint: "Schlage den Turm auf d8." },
-          { prompt: "Nutze die Überlastung der Dame.", fen: "4r1k1/5ppp/8/8/8/8/5PPP/3QR1K1 w - - 0 1", solution: ["e1e8"], hint: "Schlage den Turm auf e8." },
-          { prompt: "Greife das ungedeckte Feld an.", fen: "6k1/5ppp/8/8/3Q4/8/5PPP/4R1K1 w - - 0 1", solution: ["e1e8"], hint: "Gebe Schach auf der Grundreihe." }
+          { prompt: "Nutze die Schwäche der Grundreihe.", fen: "3r2k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", solution: ["d1d8"], hint: "Schlage den ungedeckten Turm auf d8 – Matt." },
+          { prompt: "Nutze die Überlastung der Dame.", fen: "4r1k1/3q1ppp/8/8/Q7/8/5PPP/4R1K1 w - - 0 1", solution: ["e1e8"], hint: "Schlage auf e8: Die Dame muss zurückschlagen und wird dann selbst mit Matt geschlagen." },
+          { prompt: "Greife das ungedeckte Feld an.", fen: "6k1/5ppp/8/8/3Q4/8/5PPP/4R1K1 w - - 0 1", solution: ["e1e8"], hint: "Gib Schach auf der Grundreihe." }
         ]
       },
       { id: 16, module: 3, category: "Angriff & Initiative", title: "16. Zwischenzüge & Tempo",
@@ -1244,8 +1284,8 @@
         plans: ["Erst Schach geben, dann schlagen", "Drohungen aufbauen"],
         mistakes: ["Automatisch zurückschlagen"],
         exercises: [
-          { prompt: "Finde den Zwischenzug mit Schach.", fen: "4k3/8/8/8/3q4/8/5PPP/3Q2K1 w - - 0 1", solution: ["d1d4"], hint: "Schlage die Dame auf d4." },
-          { prompt: "Erzeuge ein Gegenschach.", fen: "6k1/5ppp/8/8/8/8/5PPP/4Q1K1 w - - 0 1", solution: ["e1e8"], hint: "Gebe Schach auf e8." },
+          { prompt: "Nutze dein Tempo, bevor Schwarz auf d1 schlägt.", fen: "4k3/8/8/8/3q4/8/5PPP/3Q2K1 w - - 0 1", solution: ["d1d4"], hint: "Schlage die Dame auf d4." },
+          { prompt: "Erzeuge ein Gegenschach.", fen: "6k1/5ppp/8/8/8/8/5PPP/4Q1K1 w - - 0 1", solution: ["e1e8"], hint: "Gib Schach auf e8." },
           { prompt: "Sichere den Vorteil durch Angriff.", fen: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", solution: ["a1a8"], hint: "Schlage den Turm auf a8." }
         ]
       },
@@ -1257,7 +1297,7 @@
         exercises: [
           { prompt: "Nutze die offene Stellung nach dem Opfer.", fen: "3r2k1/5ppp/8/8/3R4/8/5PPP/6K1 w - - 0 1", solution: ["d4d8"], hint: "Schlage den Turm auf d8." },
           { prompt: "Greife den König mit der Dame an.", fen: "6k1/5ppp/8/8/8/5Q2/5PPP/6K1 w - - 0 1", solution: ["f3a8"], hint: "Bringe die Dame auf die lange Diagonale." },
-          { prompt: "Setze den Druck auf f7 fort.", fen: "5rk1/5ppp/8/8/8/5Q2/5PPP/6K1 w - - 0 1", solution: ["f3f7"], hint: "Greife f7 an." }
+          { prompt: "Opfere die Qualität, um den Verteidiger zu beseitigen.", fen: "r1b2rk1/ppq2ppp/2p2n2/8/7Q/3B4/PPP3PP/4RR1K w - - 0 1", solution: ["f1f6"], hint: "Der Springer auf f6 schützt den Punkt h7." }
         ]
       },
       { id: 18, module: 3, category: "Angriff & Initiative", title: "18. Prophylaxe & Verhindern",
@@ -1267,7 +1307,7 @@
         mistakes: ["Eigene Schwächen ignorieren"],
         exercises: [
           { prompt: "Schaffe ein Luftloch für den König.", fen: "6k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1", solution: ["h2h3"], hint: "Verhindere Grundreihenmotive." },
-          { prompt: "Blockiere den Vorstoß im Zentrum.", fen: "4k3/3p4/8/3P4/8/8/8/4K3 w - - 0 1", solution: ["e1e2"], hint: "Zentralisiere den König." },
+          { prompt: "Bringe zuerst den König ins Spiel.", fen: "4k3/3p4/8/3P4/8/8/8/4K3 w - - 0 1", solution: ["e1e2"], hint: "Zentralisiere den König." },
           { prompt: "Sichere das Feld e4.", fen: "4k3/8/8/8/4P3/8/8/4K3 w - - 0 1", solution: ["e1f2"], hint: "Bringe den König ins Zentrum." }
         ]
       },
@@ -1277,8 +1317,8 @@
         plans: ["Opposition gewinnen und Schultern des Gegners abdrängen", "Freibauern schaffen"],
         mistakes: ["Im falschen Moment die Opposition abgeben"],
         exercises: [
-          { prompt: "Gewinne die Opposition mit dem König.", fen: "8/8/4k3/8/4K3/4P3/8/8 w - - 0 1", solution: ["e4d4"], hint: "Zwinge den schwarzen König zur Seite." },
-          { prompt: "Rücke mit dem geschützten Freibauern vor.", fen: "8/8/4k3/4P3/4K3/8/8/8 w - - 0 1", solution: ["e5e6"], hint: "Schiebe den Freibauern." },
+          { prompt: "Gewinne die Opposition durch einen Tempozug.", fen: "8/8/4k3/8/4K3/8/4P3/8 w - - 0 1", solution: ["e2e3"], hint: "Ein Bauernzug gibt Schwarz den Zug – sein König muss weichen." },
+          { prompt: "Rücke mit dem geschützten Freibauern vor.", fen: "4k3/8/3KP3/8/8/8/8/8 w - - 0 1", solution: ["e6e7"], hint: "Der Bauer erreicht die 7. Reihe ohne Schach – das gewinnt." },
           { prompt: "Flankiere den gegnerischen König.", fen: "8/8/8/3k4/8/3K4/3P4/8 w - - 0 1", solution: ["d3c3"], hint: "Halte den Abstand." }
         ]
       },
@@ -1289,7 +1329,7 @@
         mistakes: ["Passiv auf der Grundreihe kleben"],
         exercises: [
           { prompt: "Schneide den König auf der 7. Reihe ab.", fen: "6k1/8/8/8/8/8/5PPP/3R2K1 w - - 0 1", solution: ["d1d7"], hint: "Besetze die 7. Reihe." },
-          { prompt: "Greife den gegnerischen Turm aktiv an.", fen: "3r2k1/8/8/8/8/8/5PPP/3R2K1 w - - 0 1", solution: ["d1d8"], hint: "Tausche oder erzwinge Passivität." },
+          { prompt: "Greife den gegnerischen Turm aktiv an.", fen: "3r2k1/8/8/8/8/8/5PPP/3R2K1 w - - 0 1", solution: ["d1d8"], hint: "Der Turm auf d8 ist ungedeckt." },
           { prompt: "Rücke mit dem König vor.", fen: "6k1/8/8/8/8/5K2/5PPP/3R4 w - - 0 1", solution: ["f3e4"], hint: "Zentralisiere den König." }
         ]
       },
@@ -1299,9 +1339,9 @@
         plans: ["König rechtzeitig abdrängen", "Stellungspatt vermeiden"],
         mistakes: ["Zu früh umwandeln und Patt erzeugen"],
         exercises: [
-          { prompt: "Dränge den König von der Umwandlung ab.", fen: "7k/6P1/6K1/8/8/8/8/8 w - - 0 1", solution: ["g6f7"], hint: "Verhindere Patt und bereite Matt vor." },
-          { prompt: "Rücke den h-Bauern mit Deckung vor.", fen: "8/7k/7P/8/8/7K/8/8 w - - 0 1", solution: ["h3g4"], hint: "Unterstütze den Bauern." },
-          { prompt: "Halte das Kontrollfeld h7.", fen: "8/7k/6p1/7P/8/7K/8/8 w - - 0 1", solution: ["h5g6"], hint: "Schlage den Bauern." }
+          { prompt: "Dränge den König von der Umwandlung ab.", fen: "7k/8/6K1/6P1/8/8/8/8 w - - 0 1", solution: ["g6f7"], hint: "Ziehe den König nach f7 – dann läuft der Bauer ohne Pattgefahr." },
+          { prompt: "Rücke den h-Bauern vor, bevor der König die Ecke erreicht.", fen: "8/4k3/7P/8/8/8/8/4K3 w - - 0 1", solution: ["h6h7"], hint: "Der schwarze König kommt ein Tempo zu spät." },
+          { prompt: "Löse die Spannung auf und sichere das Remis.", fen: "8/7k/6p1/7P/8/7K/8/8 w - - 0 1", solution: ["h5g6"], hint: "Schlage den Bauern." }
         ]
       },
       { id: 22, module: 4, category: "Endspiel & Umwandlung", title: "22. Gleichfarbige Läuferendspiele",
@@ -1310,9 +1350,9 @@
         plans: ["Zugzwang erzeugen", "Freibauern durch Läuferkontrolle durchbringen"],
         mistakes: ["Zu frühes Abtauschen der Bauern"],
         exercises: [
-          { prompt: "Aktiviere den Läufer auf die lange Diagonale.", fen: "6k1/5ppp/8/8/8/8/5PPP/5BK1 w - - 0 1", solution: ["f1c4"], hint: "Greife f7 an." },
+          { prompt: "Aktiviere den Läufer auf eine offene Diagonale.", fen: "6k1/1b3ppp/8/8/8/8/5PPP/5BK1 w - - 0 1", solution: ["f1c4"], hint: "Greife f7 an." },
           { prompt: "Zentralisiere den König.", fen: "6k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1", solution: ["g1f1"], hint: "Bringe den König ins Spiel." },
-          { prompt: "Gewinne Tempo mit Angriff.", fen: "4k3/5ppp/8/8/2B5/8/5PPP/6K1 w - - 0 1", solution: ["c4f7"], hint: "Schlage auf f7." }
+          { prompt: "Gewinne einen Bauern mit dem Läufer.", fen: "7k/1b3ppp/8/8/2B5/8/5PPP/6K1 w - - 0 1", solution: ["c4f7"], hint: "Der Bauer auf f7 ist ungedeckt." }
         ]
       },
       { id: 23, module: 4, category: "Endspiel & Umwandlung", title: "23. Festung & Remis-Technik",
@@ -1323,7 +1363,7 @@
         exercises: [
           { prompt: "Halte die Verteidigungslinie geschlossen.", fen: "6k1/5ppp/8/8/8/5K2/5PPP/6R1 w - - 0 1", solution: ["g1e1"], hint: "Stelle den Turm auf e1." },
           { prompt: "Sichere den König gegen Eindringen.", fen: "6k1/5ppp/8/8/8/8/5PPP/4K3 w - - 0 1", solution: ["e1d2"], hint: "Bleibe im Zentrum." },
-          { prompt: "Pendle mit dem Turm.", fen: "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", solution: ["d1d8"], hint: "Greife die Grundreihe an." }
+          { prompt: "Prüfe vor dem Pendeln, ob es etwas Besseres gibt.", fen: "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", solution: ["d1d8"], hint: "Der schwarze König hat kein Luftloch – nutze die Grundreihe." }
         ]
       },
       { id: 24, module: 4, category: "Endspiel & Umwandlung", title: "24. Umwandlungsrennen & Tempo",
@@ -1334,7 +1374,7 @@
         exercises: [
           { prompt: "Wandle mit Schach oder maximalem Tempo um.", fen: "7k/4P3/8/8/8/8/8/4K3 w - - 0 1", solution: ["e7e8q"], hint: "Bringe die Dame auf e8." },
           { prompt: "Schiebe den letzten Bauern vor.", fen: "8/4P2k/8/8/8/8/8/4K3 w - - 0 1", solution: ["e7e8q"], hint: "Umwandlung zur Dame." },
-          { prompt: "Gebe Schach auf dem Weg zur Umwandlung.", fen: "6k1/8/8/8/8/8/5Q2/6K1 w - - 0 1", solution: ["f2f7"], hint: "Greife den König an." }
+          { prompt: "Gib Schach auf dem Weg zur Umwandlung.", fen: "6k1/8/4P3/8/8/8/5Q2/6K1 w - - 0 1", solution: ["f2f7"], hint: "Auf f7 ist die Dame durch den Freibauern gedeckt." }
         ]
       }
     ];
@@ -1343,7 +1383,25 @@
     // 4. APPLICATION STATE & DOM
     // =========================================================================
     const STORAGE_KEY = "schach_akademie_completed_v5";
-    let completed = new Set(JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"));
+    const SOLVED_KEY = "schach_akademie_solved_v1";
+
+    function loadSet(key) {
+      try {
+        const data = JSON.parse(localStorage.getItem(key) || "[]");
+        return new Set(Array.isArray(data) ? data : []);
+      } catch {
+        return new Set();
+      }
+    }
+    function saveSet(key, set) {
+      try { localStorage.setItem(key, JSON.stringify([...set])); } catch { /* Speicher nicht verfügbar */ }
+    }
+
+    const lessonIds = new Set(LESSONS.map(l => l.id));
+    let completed = new Set([...loadSet(STORAGE_KEY)].filter(id => lessonIds.has(id)));
+    let solvedExercises = loadSet(SOLVED_KEY); // Einträge "Lektion.Aufgabe", z. B. "3.2"
+
+    function exerciseKey(lesson, exIdx) { return `${lesson.id}.${exIdx + 1}`; }
 
     let currentLessonIdx = 0;
     let currentExIdx = 0;
@@ -1413,12 +1471,29 @@
       elStatusBanner.textContent = msg;
     }
 
+    function showEval(score) {
+      const mate = mateIn(score);
+      if (mate === null) updateEvalBar(score);
+      else showMate(score > 0, mate);
+    }
+
+    function showMate(whiteWins, n) {
+      elEvalFill.style.height = whiteWins ? "100%" : "0%";
+      elEvalLabel.textContent = n === 0 ? "#" : `${whiteWins ? "" : "-"}M${Math.abs(n)}`;
+    }
+
+    function showPositionEval() {
+      const result = gameResult(gameState);
+      if (result === "checkmate") showMate(gameState.turn === "b", 0);
+      else updateEvalBar(result === "stalemate" ? 0 : evaluateBoardCp(gameState));
+    }
+
     function updateEvalBar(cp) {
       const clamped = Math.max(-900, Math.min(900, cp));
       const pct = 50 + (clamped / 900) * 45;
       elEvalFill.style.height = `${pct}%`;
-      const pawns = (cp / 100).toFixed(1);
-      elEvalLabel.textContent = (cp > 0 ? "+" : "") + pawns;
+      const pawns = Math.round(cp / 10) / 10 || 0;
+      elEvalLabel.textContent = (pawns > 0 ? "+" : "") + pawns.toFixed(Math.abs(pawns) >= 10 ? 0 : 1);
     }
 
     function renderTheory() {
@@ -1444,7 +1519,7 @@
       lesson.exercises.forEach((_, i) => {
         const b = document.createElement("button");
         b.className = "btn" + (i === currentExIdx ? " active-tab" : "");
-        b.textContent = `Aufgabe ${i + 1}`;
+        b.textContent = `Aufgabe ${i + 1}${solvedExercises.has(exerciseKey(lesson, i)) ? " ✓" : ""}`;
         b.onclick = () => { currentExIdx = i; loadExercise(); };
         exTabs.appendChild(b);
       });
@@ -1458,11 +1533,12 @@
       legalMovesForSelected = [];
       lastMove = null;
       hintMove = null;
+      closePromotionModal();
       flipped = gameState.turn === "b";
 
       elBoardTitle.textContent = `${lesson.title} · Aufgabe ${currentExIdx + 1}/${lesson.exercises.length}`;
       setStatus(ex.prompt, "info");
-      updateEvalBar(evaluateBoardCp(gameState));
+      showPositionEval();
       renderSidebar();
       renderTheory();
       renderBoard();
@@ -1523,13 +1599,13 @@
 
     function onSquarePointerDown(e, sqName, piece) {
       if (!piece || colorOf(piece) !== gameState.turn) return;
-      if (e.button !== 0 && e.pointerType === "mouse") return;
-      dragState = { from: sqName, piece, startX: e.clientX, startY: e.clientY, moved: false };
+      if (dragState || (e.button !== 0 && e.pointerType === "mouse")) return;
+      dragState = { pointerId: e.pointerId, from: sqName, piece, startX: e.clientX, startY: e.clientY, moved: false };
       elDragGhost.innerHTML = pieceSvg(piece, "piece-svg");
     }
 
     window.addEventListener("pointermove", e => {
-      if (!dragState) return;
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
       const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
       if (dist > 6) dragState.moved = true;
       if (dragState.moved) {
@@ -1540,7 +1616,7 @@
     });
 
     window.addEventListener("pointerup", e => {
-      if (!dragState) return;
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
       const ds = dragState;
       dragState = null;
       elDragGhost.style.display = "none";
@@ -1552,6 +1628,16 @@
         tryUserMove(ds.from, toSq);
       }
     });
+
+    // Bricht der Browser die Geste ab, darf die gezogene Figur nicht hängen bleiben.
+    function cancelDrag() {
+      dragState = null;
+      elDragGhost.style.display = "none";
+    }
+    window.addEventListener("pointercancel", e => {
+      if (dragState && e.pointerId === dragState.pointerId) cancelDrag();
+    });
+    window.addEventListener("blur", cancelDrag);
 
     function onSquareClick(sqName) {
       const coord = sqToCoord(sqName);
@@ -1595,6 +1681,17 @@
       commitMove(candidates[0]);
     }
 
+    function closePromotionModal() {
+      pendingPromo = null;
+      document.getElementById("promoModal").classList.remove("open");
+    }
+    document.getElementById("promoModal").addEventListener("click", e => {
+      if (e.target.id === "promoModal") closePromotionModal();
+    });
+    window.addEventListener("keydown", e => {
+      if (e.key === "Escape") closePromotionModal();
+    });
+
     function openPromotionModal(fromSq, toSq) {
       pendingPromo = { fromSq, toSq };
       const choices = document.getElementById("promoChoices");
@@ -1605,9 +1702,8 @@
         btn.className = "promo-btn";
         btn.innerHTML = pieceSvg(isW ? p.toUpperCase() : p, "piece-svg");
         btn.onclick = () => {
-          document.getElementById("promoModal").classList.remove("open");
           const move = generateLegalMoves(gameState).find(m => m.from === pendingPromo.fromSq && m.to === pendingPromo.toSq && m.promo === p);
-          pendingPromo = null;
+          closePromotionModal();
           if (move) commitMove(move);
         };
         choices.appendChild(btn);
@@ -1615,8 +1711,14 @@
       document.getElementById("promoModal").classList.add("open");
     }
 
-    function commitMove(move) {
-      const uci = move.from + move.to + (move.promo || "");
+    function isExerciseStart() {
+      const ex = LESSONS[currentLessonIdx].exercises[currentExIdx];
+      return toFen(gameState) === toFen(parseFen(ex.fen));
+    }
+
+    function commitMove(move, shownBySolver = false) {
+      const uci = moveToUci(move);
+      const fromStart = isExerciseStart();
       const lesson = LESSONS[currentLessonIdx];
       const ex = lesson.exercises[currentExIdx];
 
@@ -1626,30 +1728,45 @@
       selectedSq = null;
       legalMovesForSelected = [];
 
-      updateEvalBar(evaluateBoardCp(gameState));
+      showPositionEval();
       renderBoard();
 
+      const result = gameResult(gameState);
+      const resultText = result === "checkmate" ? " Schachmatt!" : result === "stalemate" ? " Patt – Remis." : "";
       const expected = ex.solution[0];
-      if (uci === expected || uci.slice(0, 4) === expected.slice(0, 4)) {
-        completed.add(lesson.id);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify([...completed]));
+      if (shownBySolver) {
+        setStatus(`Lösung: ${uci}.${resultText} Setze die Stellung zurück und spiele den Zug selbst, um die Aufgabe abzuschließen.`, "info");
+        logUci(`info string solution shown: ${uci}`, "best");
+      } else if (fromStart && (uci === expected || result === "checkmate")) {
+        solvedExercises.add(exerciseKey(lesson, currentExIdx));
+        saveSet(SOLVED_KEY, solvedExercises);
+        const open = lesson.exercises.filter((_, i) => !solvedExercises.has(exerciseKey(lesson, i))).length;
+        if (!open) {
+          completed.add(lesson.id);
+          saveSet(STORAGE_KEY, completed);
+        }
         updateProgress();
         renderSidebar();
-        setStatus(`Richtig! ${uci} ist der strategische Schlüsselzug.`, "ok");
+        renderTheory();
+        setStatus(`Richtig! ${uci} ist der Schlüsselzug.${resultText}`, "ok");
         logUci(`info string solution matched: ${uci}`, "best");
-      } else {
-        setStatus(`Zug ${uci} ausgeführt – prüfe, ob dies den strategischen Plan optimal umsetzt.`, "info");
+      } else if (fromStart) {
+        setStatus(`Zug ${uci} ausgeführt – das ist nicht der gesuchte Zug.${resultText} Mit „Stellung“ kannst du es erneut versuchen.`, "err");
         logUci(`info string played ${uci} (expected ${expected})`, "cmd");
+      } else {
+        setStatus(`Zug ${uci} ausgeführt.${resultText}`, "info");
+        logUci(`info string played ${uci}`, "cmd");
       }
     }
 
     // =========================================================================
-    // 5. CONTROLS, LICNESS CLOUD EVAL & UCI CONSOLE
+    // 5. CONTROLS, LICHESS CLOUD EVAL & UCI CONSOLE
     // =========================================================================
     document.getElementById("btnReset").onclick = () => loadExercise();
     document.getElementById("btnFlip").onclick = () => { flipped = !flipped; renderBoard(); };
 
     document.getElementById("btnHint").onclick = () => {
+      if (!isExerciseStart()) loadExercise();
       const ex = LESSONS[currentLessonIdx].exercises[currentExIdx];
       const sol = ex.solution[0];
       hintMove = { from: sol.slice(0, 2), to: sol.slice(2, 4) };
@@ -1658,11 +1775,11 @@
     };
 
     document.getElementById("btnSolve").onclick = () => {
+      if (!isExerciseStart()) loadExercise();
       const ex = LESSONS[currentLessonIdx].exercises[currentExIdx];
       const sol = ex.solution[0];
-      const move = generateLegalMoves(gameState).find(m => (m.from + m.to + (m.promo || "")) === sol)
-        || generateLegalMoves(gameState).find(m => (m.from + m.to) === sol.slice(0, 4));
-      if (move) commitMove(move);
+      const move = generateLegalMoves(gameState).find(m => moveToUci(m) === sol);
+      if (move) commitMove(move, true);
     };
 
     document.getElementById("btnUciGo").onclick = () => {
@@ -1670,33 +1787,55 @@
       logUci(`position fen ${fen}`, "cmd");
       logUci("go depth 2", "cmd");
       const { move, score } = findBestMoveUci(gameState, 2);
-      updateEvalBar(score);
-      const bestStr = move ? (move.from + move.to + (move.promo || "")) : "(none)";
-      logUci(`info depth 2 score cp ${score}`, "");
-      logUci(`bestmove ${bestStr}`, "best");
+      showEval(score);
+      logUci(`info depth 2 score ${uciScore(gameState, score)}`, "");
+      logUci(`bestmove ${moveToUci(move)}`, "best");
       if (move) hintMove = { from: move.from, to: move.to };
       renderBoard();
     };
 
     document.getElementById("btnLichess").onclick = async () => {
       const fen = toFen(gameState);
+      const isStale = () => toFen(gameState) !== fen; // Stellung wurde während der Abfrage gewechselt
       logUci(`GET https://lichess.org/api/cloud-eval?fen=${encodeURIComponent(fen)}`, "lichess");
       try {
         const res = await fetch(`https://lichess.org/api/cloud-eval?fen=${encodeURIComponent(fen)}&multiPv=1`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (isStale()) return;
+        if (res.status === 404) throw new Error("Stellung nicht in der Lichess-Cloud gespeichert");
+        if (!res.ok) throw new Error(`Lichess-Fehler HTTP ${res.status}`);
         const data = await res.json();
+        if (isStale()) return;
         const pv = data.pvs?.[0];
-        const cp = typeof pv?.cp === "number" ? pv.cp : (pv?.mate ? (pv.mate > 0 ? 900 : -900) : 0);
-        updateEvalBar(cp);
-        setStatus(`Lichess Cloud-Eval: ${pv?.mate ? "Matt in " + pv.mate : ((cp / 100).toFixed(2) + " Bauern")} · Zug: ${pv?.moves?.split(" ")[0] || "–"}`, "ok");
-        logUci(`lichess depth=${data.depth} best=${pv?.moves?.split(" ")[0] || "?"}`, "lichess");
+        if (!pv) throw new Error("Lichess lieferte keine Bewertung");
+        const best = pv.moves?.split(" ")[0] || "–";
+        const isMate = typeof pv.mate === "number";
+        if (isMate) showMate(pv.mate > 0, pv.mate);
+        else updateEvalBar(pv.cp);
+        const evalText = isMate
+          ? `Matt in ${Math.abs(pv.mate)} für ${pv.mate > 0 ? "Weiß" : "Schwarz"}`
+          : `${(pv.cp / 100).toFixed(2)} Bauern`;
+        setStatus(`Lichess Cloud-Eval: ${evalText} · Zug: ${best}`, "ok");
+        logUci(`lichess depth=${data.depth} best=${best}`, "lichess");
       } catch (err) {
+        if (isStale()) return;
+        const reason = err instanceof TypeError ? "Lichess API nicht erreichbar" : err.message;
         const { move, score } = findBestMoveUci(gameState, 2);
-        updateEvalBar(score);
-        setStatus(`Lichess API nicht erreichbar (${err.message}) – lokale UCI-Bewertung genutzt.`, "info");
-        logUci(`lichess fallback -> bestmove ${move ? move.from + move.to : "(none)"}`, "cmd");
+        showEval(score);
+        setStatus(`${reason} – lokale Bewertung genutzt. Zug: ${moveToUci(move)}`, "info");
+        logUci(`lichess fallback -> bestmove ${moveToUci(move)}`, "cmd");
       }
     };
+
+    function setPosition(st, last = null) {
+      gameState = st;
+      lastMove = last;
+      hintMove = null;
+      selectedSq = null;
+      legalMovesForSelected = [];
+      closePromotionModal();
+      showPositionEval();
+      renderBoard();
+    }
 
     function runUciCommand(raw) {
       const cmd = raw.trim();
@@ -1711,36 +1850,46 @@
       } else if (head === "isready") {
         logUci("readyok", "best");
       } else if (head === "ucinewgame") {
-        gameState = parseFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
-        lastMove = null; hintMove = null; selectedSq = null;
-        renderBoard();
+        setPosition(parseFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"));
         logUci("info string new game loaded");
       } else if (head === "position") {
-        if (parts[1] === "startpos") {
-          gameState = parseFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
-        } else if (parts[1] === "fen") {
-          const fenStr = parts.slice(2, 8).join(" ");
-          gameState = parseFen(fenStr);
-        }
         const movesIdx = parts.indexOf("moves");
+        const posParts = movesIdx === -1 ? parts : parts.slice(0, movesIdx);
+        let st;
+        if (parts[1] === "startpos") {
+          st = parseFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        } else if (parts[1] === "fen") {
+          const fenStr = posParts.slice(2, 8).join(" ");
+          const fenError = validateFen(fenStr);
+          if (fenError) {
+            logUci(`info string invalid fen: ${fenError}`);
+            return;
+          }
+          st = parseFen(fenStr);
+        } else {
+          logUci("info string usage: position [startpos | fen <FEN>] [moves ...]");
+          return;
+        }
+        let last = null;
         if (movesIdx !== -1) {
           for (const mStr of parts.slice(movesIdx + 1)) {
-            const legal = generateLegalMoves(gameState);
-            const m = legal.find(x => (x.from + x.to + (x.promo || "")) === mStr);
-            if (m) {
-              gameState = applyMove(gameState, m);
-              lastMove = { from: m.from, to: m.to };
+            const m = generateLegalMoves(st).find(x => moveToUci(x) === mStr.toLowerCase());
+            if (!m) {
+              logUci(`info string illegal move: ${mStr}`);
+              break;
             }
+            st = applyMove(st, m);
+            last = { from: m.from, to: m.to };
           }
         }
-        renderBoard();
+        setPosition(st, last);
       } else if (head === "go") {
         const dIdx = parts.indexOf("depth");
         const depth = dIdx !== -1 ? Math.max(1, Math.min(3, parseInt(parts[dIdx + 1], 10) || 2)) : 2;
         const { move, score } = findBestMoveUci(gameState, depth);
-        updateEvalBar(score);
-        logUci(`info depth ${depth} score cp ${score}`);
-        logUci(`bestmove ${move ? move.from + move.to + (move.promo || "") : "(none)"}`, "best");
+        showEval(score);
+        logUci(`info depth ${depth} score ${uciScore(gameState, score)}`);
+        logUci(`bestmove ${moveToUci(move)}`, "best");
       } else if (head === "d") {
         logUci(toFen(gameState), "lichess");
       } else {
